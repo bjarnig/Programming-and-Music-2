@@ -1,6 +1,6 @@
 ////////////////////////////////////////////////////////////////
 //
-//          06 - Wavesets: Zero-Crossings
+//          06 - Wavesets
 //
 ////////////////////////////////////////////////////////////////
 
@@ -14,14 +14,10 @@ Be careful with volume. SafetyNet can prevent harmful signals.
 (
 
 {
-	// Install Wavesets quark if needed
 	if(Quarks.installed.collect(_.name).includes("Wavesets").not) {
 		Quarks.install("Wavesets");
 		thisProcess.recompile;
 	};
-
-	s.sync;
-
 }
 
 )
@@ -29,311 +25,240 @@ Be careful with volume. SafetyNet can prevent harmful signals.
 (
 
 {
-	// Set path to samples (adjust as needed)
 	~path = (PathName(thisProcess.nowExecutingPath)).pathOnly;
 	~path = ~path ++ "sounds/";
 
-	// Load waveset from vocal file
-	w = Wavesets.from(~path ++ "sequencem.wav");
+	~a = Wavesets.from(~path ++ "sequencem.wav");
+	~b = Wavesets.from(~path ++ "bikecatm.wav");
 
 	s.sync;
 
-	// Define SynthDef for waveset playback
 	SynthDef(\waveset, { |out=0, buf=0, start=0, length=441, playRate=1, sustain=1, amp=0.2, pan=0|
 		var phasor = Phasor.ar(0, BufRateScale.ir(buf) * playRate, 0, length) + start;
 		var env = EnvGen.ar(Env([amp, amp, 0], [sustain, 0]), doneAction: 2);
-		var snd = BufRd.ar(1, buf, phasor) * env;
-		OffsetOut.ar(out, Pan2.ar(snd, pan));
+		OffsetOut.ar(out, Pan2.ar(BufRd.ar(1, buf, phasor) * env, pan));
 	}).add;
+
+	SynthDef(\wavesine, { |out=0, freq=440, sustain=1, amp=0.2, pan=0|
+		var env = EnvGen.ar(Env([amp, amp, 0], [sustain, 0]), doneAction: 2);
+		OffsetOut.ar(out, Pan2.ar(SinOsc.ar(freq, 0) * env, pan));
+	}).add;
+
+	SynthDef(\waveharm, { |out=0, buf=0, start=0, length=441, sustain=1, amp=0.2, pan=0, h2=0.5, h3=0.3|
+		var rate = BufRateScale.ir(buf);
+		var read = { |r| BufRd.ar(1, buf, Phasor.ar(0, rate * r, 0, length) + start) };
+		var env = EnvGen.ar(Env([amp, amp, 0], [sustain, 0]), doneAction: 2);
+		var snd = read.(1) + (read.(2) * h2) + (read.(3) * h3);
+		OffsetOut.ar(out, Pan2.ar(snd / (1 + h2 + h3) * env, pan));
+	}).add;
+
+	// Turns \set, \startWs, \numWs, \repeats and \playRate into frames and a duration
+	~frames = Pfunc({ |ev|
+		var start, length, wsDur;
+		#start, length, wsDur = ev[\set].frameFor(ev[\startWs], ev[\numWs]);
+		[ev[\set].buffer, start, length, wsDur * ev[\repeats] / ev[\playRate].abs]
+	});
 
 	s.sync;
 
-	"Wavesets ready! Found % wavesets".format(w.numXings).postln;
+	"Wavesets ready. % and % wavesets".format(~a.numXings, ~b.numXings).postln;
 }.fork;
 
 )
 
 
-// Example 1: Amplitude-Based Selection
+// Example 1: Pure Playback
+// Every waveset once, in order: the original sound, rebuilt from its pieces
 
 (
 
-var ampThreshold = 0.3;  // Adjust to taste
-var loudWavesets = [];
-
-// Find all wavesets above amplitude threshold
-w.amps.do { |amp, i|
-	if(amp > ampThreshold) {
-		loudWavesets = loudWavesets.add(i);
-	}
-};
-
-"Found % loud wavesets out of %".format(loudWavesets.size, w.numXings).postln;
-
+Pbindef(\ws).clear;
 Pbindef(\ws,
 	\instrument, \waveset,
-	\startWs, Pseq(loudWavesets, inf),  // Only loud ones!
-	\numWs, 5,
+	\set, ~a,
+	\startWs, Pseries(0, 1, ~a.numXings - 1).repeat,
+	\numWs, 1,
 	\playRate, 1,
-	\buf, w.buffer.bufnum,
 	\repeats, 1,
-	\amp, 0.4,
-	[\start, \length, \sustain], Pfunc({ |ev|
-		var start, length, wsDur;
-		#start, length, wsDur = w.frameFor(ev[\startWs], ev[\numWs]);
-		[start, length, wsDur * ev[\repeats] / ev[\playRate].abs]
-	}),
+	\amp, 0.5,
+	[\buf, \start, \length, \sustain], ~frames,
 	\dur, Pkey(\sustain)
 ).play;
 
 )
 
 
-// Example 2: Length-Based Selection
+// Example 2: Repetition
+// Each waveset three times: three times longer, and the pitch breaks into a buzz
 
 (
 
-var lengthThreshold = 50;  // Very short wavesets
-var shortWavesets = [];
-
-w.lengths.do { |length, i|
-	if(length < lengthThreshold) {
-		shortWavesets = shortWavesets.add(i);
-	}
-};
-
-"Found % short wavesets".format(shortWavesets.size).postln;
-
-Pbindef(\ws,
-	\startWs, Pseq(shortWavesets, inf),
-	\numWs, 1,
-	\playRate, Pwhite(0.8, 1.5),  // Vary pitch slightly
-	\repeats, Pwhite(1, 5)         // Random repetition
-).play;
+Pbindef(\ws, \repeats, 10);
 
 )
 
 
-// Example 3: Waveset Scrubbing
+// Example 3: Transposition
+// Twice the speed, twice the repeats: an octave up, at the original length
+
 (
 
-Pbindef(\ws,
-	\startWs, Prand([
-		Pseries(0, 1, 100),    // Forward
-		Pseries(100, -1, 100), // Backward
-		Pseries(0, 2, 50),     // Forward by 2s
-		Pseries(100, -2, 50)   // Backward by 2s
-	], inf),
-	\numWs, 10,
-	\playRate, 1,
-	\repeats, 1
-).play;
+Pbindef(\ws, \playRate, 2, \repeats, 2);
 
 )
 
 
-// Example 4: Rhythmic Waveset Patterns
+// Example 4: Scrambling
+// Wavesets picked at random from the whole file
 
 (
 
-Pbindef(\ws,
-	\startWs, Pwhite(0, w.numXings),
-	\numWs, Prand([1, 2, 3], inf),
-	\playRate, Prand([1, 2, 0.5], inf),
-	\repeats, 1,
-	\dur, Pseq([0.125, 0.125, 0.25, 0.125, 0.375], inf)
-).play;
+Pbindef(\ws, \startWs, Pwhite(0, ~a.numXings - 1), \playRate, 1, \repeats, 4);
 
 )
 
 
-// Example 5: Waveset Granulation
+// Example 5: Breathing Omission
+// The share of wavesets left out rises and falls
 
 (
 
-Pbindef(\ws,
-	\startWs, Pwhite(0, w.numXings),
-	\numWs, 5,
-	\playRate, Pwhite(0.5, 2.0),
-	\repeats, 1,
-	\amp, Pwhite(0.1, 1.4),
-	\pan, Pwhite(-1.0, 1.0),
-	\dur, Pwhite(0.01, 0.05)
-).play;
-
-)
-
-
-// Example 6: Waveset + Binary Operations
-
-(
-
-SynthDef(\wavesetFold, { |out=0, buf=0, start=0, length=441, playRate=1, sustain=1, amp=0.2, pan=0|
-	var phasor = Phasor.ar(0, BufRateScale.ir(buf) * playRate, 0, length) + start;
-	var env = EnvGen.ar(Env([amp, amp, 0], [sustain, 0]), doneAction: 2);
-	var snd = BufRd.ar(1, buf, phasor);
-
-	snd = snd.fold2(LFNoise2.ar(8).range(0.2, 0.6));
-
-	snd = snd * env;
-	OffsetOut.ar(out, Pan2.ar(snd, pan));
-}).add;
-
-Pbindef(\ws,
-	\instrument, \wavesetFold,  // Use the folding version
-	\startWs, Pwhite(0, w.numXings),
-	\numWs, Pwhite(1, 3),
-	\playRate, Pwhite(0.8, 1.5),
-	\amp, 0.3
-).play;
-
-)
-
-
-// Example 7: Amplitude-Mapped Playback Rate
-
-(
-
+Pbindef(\ws).clear;
 Pbindef(\ws,
 	\instrument, \waveset,
-	\startWs, Pwhite(0, w.numXings),
-	\numWs, 10,
-	\playRate, Pfunc({ |ev|
-		// Get amplitude of current waveset
-		var wsAmp = w.amps[ev[\startWs].asInteger.min(w.numXings - 1)];
-		// Map to playback rate
-		wsAmp.linlin(0.0, 1.0, 0.5, 3.0);
-	}),
-	\repeats, 1,
-	\amp, 0.4
-).play;
-
-)
-
-
-// Example 8: Waveset Clusters
-
-(
-
-Pbindef(\ws,
-	\startWs, Pwhite(0, w.numXings - 10),
-	\numWs, 5,  // Play 5 consecutive wavesets together
-	\playRate, Prand([1, 1.5, 2, 0.5], inf),
-	\repeats, Pwhite(1, 3),
-	\dur, 0.5
-).play;
-
-)
-
-
-// Example 10: Waveset Freezing
-
-(
-
-Pbindef(\ws,
-	\instrument, \waveset,
-	\startWs, Pstutter(Pwhite(10, 50), Pwhite(0, w.numXings)),
-	\numWs, 15,
-	\playRate, Pstutter(Pwhite(10, 50), Pwhite(0.5, 2.0)),
-	\repeats, 1,
-	\amp, 0.4,
-	\dur, 0.05
-).play;
-
-)
-
-
-// Example 11: Multi-Layered Waveset Chaos
-
-(
-
-// Layer 1: Sequential playback
-Pdef(\ws1, Pbind(
-	\instrument, \waveset,
-	\startWs, Pseries(0, 1, w.numXings).repeat,
-	\numWs, 1,
-	\playRate, 1,
-	\buf, w.buffer.bufnum,
-	\repeats, 1,
-	\amp, 0.15,
-	\pan, -0.7,
-	[\start, \length, \sustain], Pfunc({ |ev|
-		var start, length, wsDur;
-		#start, length, wsDur = w.frameFor(ev[\startWs], ev[\numWs]);
-		[start, length, wsDur * ev[\repeats] / ev[\playRate].abs]
-	}),
-	\dur, Pkey(\sustain)
-)).play;
-
-// Layer 2: Random high-speed
-Pdef(\ws2, Pbind(
-	\instrument, \waveset,
-	\startWs, Pwhite(0, w.numXings),
-	\numWs, 1,
-	\playRate, 3,
-	\buf, w.buffer.bufnum,
-	\repeats, 1,
-	\amp, 0.1,
-	\pan, 0.7,
-	[\start, \length, \sustain], Pfunc({ |ev|
-		var start, length, wsDur;
-		#start, length, wsDur = w.frameFor(ev[\startWs], ev[\numWs]);
-		[start, length, wsDur * ev[\repeats] / ev[\playRate].abs]
-	}),
-	\dur, Pkey(\sustain)
-)).play;
-
-// Layer 3: Stuttering reverse
-Pdef(\ws3, Pbind(
-	\instrument, \waveset,
-	\startWs, Pstutter(5, Pwhite(0, w.numXings)),
+	\set, ~a,
+	\startWs, Pseries(0, 1, ~a.numXings - 1).repeat,
 	\numWs, 2,
-	\playRate, -0.5,
-	\buf, w.buffer.bufnum,
-	\repeats, 1,
-	\amp, 0.15,
-	\pan, 0,
-	[\start, \length, \sustain], Pfunc({ |ev|
-		var start, length, wsDur;
-		#start, length, wsDur = w.frameFor(ev[\startWs], ev[\numWs]);
-		[start, length, wsDur * ev[\repeats] / ev[\playRate].abs]
-	}),
-	\dur, Pkey(\sustain)
-)).play;
-
-)
-
-
-// Example 12: Waveset Probability Filter
-
-(
-
-Pbindef(\ws,
-	\instrument, \waveset,
-	\startWs, Pseries(0, 1, w.numXings).repeat,
-	\numWs, 3,
 	\playRate, 1,
 	\repeats, 1,
-	\amp, 0.8,
-	// Probability based on waveset amplitude
-	\freq, Pfunc({ |ev|
-		var wsAmp = w.amps[ev[\startWs].asInteger.min(w.numXings - 1)];
-		if(wsAmp > 0.5.rand, 1, \);  // Play if amp > random threshold
-	})
+	\keep, Pseg(Pseq([1, 0.05, 1, 0.3], inf), Pseq([4, 3, 2, 5], inf)),
+	\amp, Pfunc({ |ev| if(ev[\keep].coin, 0.5, 0) }),
+	[\buf, \start, \length, \sustain], ~frames,
+	\dur, Pkey(\sustain)
 ).play;
 
 )
 
 
-// Stop all waveset patterns when done experimenting
+// Example 6: Interleaving
+// Groups of wavesets from the two files take turns
 
 (
+
+Pbindef(\ws).clear;
+Pbindef(\ws,
+	\instrument, \waveset,
+	\set, Pseq([Pn(~a, Pwhite(1, 8).asStream), Pn(~b, Pwhite(1, 8).asStream)], inf),
+	\pos, Pseries(0, 0.0002, inf) % 1,
+	\startWs, Pfunc({ |ev| (ev[\pos] * ev[\set].numXings).asInteger }),
+	\numWs, 1,
+	\playRate, 1,
+	\repeats, 2,
+	\amp, 0.5,
+	\pan, Pfunc({ |ev| if(ev[\set] === ~a, -0.5, 0.5) }),
+	[\buf, \start, \length, \sustain], ~frames,
+	\dur, Pkey(\sustain)
+).play;
+
+)
+
+
+// Example 7: Averaging
+// Each waveset is stretched to the mean length of its neighbours, so the pitch is smoothed out
+
+(
+
+var width = 31;
+var avg = ~a.lengths.collect { |l, i|
+	~a.lengths.copyRange((i - width).max(0), i + width).mean
+};
+
+Pbindef(\ws).clear;
+Pbindef(\ws,
+	\instrument, \waveset,
+	\set, ~a,
+	\startWs, Pseries(0, 1, ~a.numXings - 1).repeat,
+	\numWs, 1,
+	\playRate, Pfunc({ |ev| ~a.lengths.clipAt(ev[\startWs]) / avg.clipAt(ev[\startWs]) * 0.5 }),
+	\repeats, 1,
+	\amp, 0.5,
+	[\buf, \start, \length, \sustain], ~frames,
+	\dur, Pkey(\sustain)
+).play;
+
+)
+
+
+// Example 8: Reversal in Groups
+// Each group of wavesets is played backwards the group size changes
+
+(
+
+Pbindef(\ws).clear;
+Pbindef(\ws,
+	\instrument, \waveset,
+	\set, ~b,
+	\numWs, Pbrown(1, 40, 3).asInteger,
+	\startWs, Pfunc({ |ev| ~pos = ((~pos ? 0) + ev[\numWs]) % (~b.numXings - 40) }),
+	\playRate, -1,
+	\repeats, Pwrand([1, 2, 4], [0.7, 0.2, 0.1], inf),
+	\amp, 0.5,
+	[\buf, \start, \length, \sustain], ~frames,
+	\dur, Pkey(\sustain)
+).play;
+
+)
+
+
+// Example 9: Harmonic Distortion
+// Each waveset sounds with copies of itself at two and three times the speed
+
+(
+
+Pbindef(\ws).clear;
+Pbindef(\ws,
+	\instrument, \waveharm,
+	\set, ~a,
+	\startWs, Pseries(0, 1, ~a.numXings - 1).repeat,
+	\numWs, 1,
+	\playRate, 1,
+	\repeats, 3,
+	\h2, Pseg(Pseq([0, 2, 0.5], inf), 3),
+	\h3, Pseg(Pseq([1.5, 0, 1], inf), 5),
+	\amp, 0.5,
+	[\buf, \start, \length, \sustain], ~frames,
+	\dur, Pkey(\sustain)
+).play;
+
+)
+
+
+// Example 10: Waveset Chords
+// One waveset at three rates at once, the chord changing with every group
+
+(
+
+Pbindef(\ws).clear;
+Pbindef(\ws,
+	\instrument, \waveset,
+	\set, ~b,
+	\startWs, Pbrown(0, ~b.numXings - 20, 50).asInteger,
+	\numWs, 4,
+	\playRate, Pdup(Pwhite(4, 20), Pxrand([[1, 5/4, 3/2], [1, 4/3, 16/9], [1, 9/8, 7/4], [0.5, 1, 1.5]], inf)),
+	\repeats, 6,
+	\amp, 0.25,
+	\pan, [-0.6, 0, 0.6],
+	[\buf, \start, \length, \sustain], Pfunc({ |ev|
+		var start, length, wsDur;
+		#start, length, wsDur = ev[\set].frameFor(ev[\startWs], ev[\numWs]);
+		[ev[\set].buffer, start, length, wsDur * ev[\repeats] / ev[\playRate]]
+	}),
+	\dur, Pfunc({ |ev| ev[\sustain][0] })
+).play;
+
+)
+
+
+// Stop
 
 Pbindef(\ws).stop;
-Pdef(\ws1).stop;
-Pdef(\ws2).stop;
-Pdef(\ws3).stop;
-
-)
-
-

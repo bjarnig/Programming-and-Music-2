@@ -5,7 +5,7 @@
 ////////////////////////////////////////////////////////////////
 
 
-Be careful with volume. SafetyNet can prevent harmful signals.
+// Be careful with volume. SafetyNet can prevent harmful signals.
 
 
 /*
@@ -21,24 +21,32 @@ Repetitions create a pulsar train
 (
 
 {
-	// Create a pulsaret waveform (10 random sine partials)
-	~pulsaret = Signal.sineFill(1024, { 1.0.rand }.dup(10));
-	s.sync;
-	~pulsarbuf = Buffer.sendCollection(s, ~pulsaret, 1);
+	~path = PathName(thisProcess.nowExecutingPath).pathOnly ++ "sounds/";
 
-	// Create an envelope buffer for the grain
-	~env = Env.perc.discretize;
-	s.sync;
-	~envbuf = Buffer.sendCollection(s, ~env, 1);
+	// Clicks and tables, each set in consecutive buffers
+	~clickFiles = SoundFile.collect(~path ++ "clicks/*");
+	~clicks = Buffer.allocConsecutive(~clickFiles.size, s, 1);
+	~clicks.do { |b, i| b.allocRead(~clickFiles[i].path) };
+
+	~tableFiles = SoundFile.collect(~path ++ "tables/*");
+	~tables = Buffer.allocConsecutive(~tableFiles.size, s, 1);
+	~tables.do { |b, i| b.allocRead(~tableFiles[i].path) };
+
+	~pulsarbuf = Buffer.sendCollection(s, Signal.sineFill(1024, { 1.0.rand } ! 10), 1);
+	~envbuf = Buffer.sendCollection(s, Env.perc.discretize, 1);
+	~hann = Buffer.sendCollection(s, Signal.hanningWindow(1024), 1);
 
 	s.sync;
 
-	// Define the pulsar synth
-	SynthDef(\pulsar, { |fund=10, form=100, amp=1.0, wavebuf, envbuf|
-		var trig = Impulse.ar(fund);        // Fundamental frequency
-		var grdur = form.reciprocal;         // Grain duration from formant
-		var rate = form * BufDur.kr(wavebuf); // Playback rate
-		Out.ar(0, GrainBuf.ar(2, trig, grdur, wavebuf, rate, 0, 4, 0, envbuf, mul: amp));
+	SynthDef(\pulsar, { |fund=10, form=100, amp=0.5, pan=0, wavebuf, envbuf|
+		var sig = GrainBuf.ar(2, Impulse.ar(fund), form.reciprocal, wavebuf, form * BufDur.kr(wavebuf), 0, 4, pan, envbuf);
+		Out.ar(0, LeakDC.ar(sig) * amp);
+	}).add;
+
+	SynthDef(\pulse, { |form=100, amp=0.5, pan=0, wavebuf, envbuf|
+		var sig = GrainBuf.ar(2, Impulse.ar(0), form.reciprocal, wavebuf, form * BufDur.kr(wavebuf), 0, 4, pan, envbuf);
+		Line.kr(0, 0, form.reciprocal + 0.05, doneAction: 2);
+		OffsetOut.ar(0, sig * amp);
 	}).add;
 
 	"Pulsar synthesis ready!".postln;
@@ -47,478 +55,160 @@ Repetitions create a pulsar train
 )
 
 
-// Example 1: Basic Pulsar Train
-// Simple pulsar with fixed fundamental and formant frequencies
+// Example 1: Clicks as Pulsarets
+// The same train, with a new recorded click as its waveform every quarter second
 
 (
 
-Synth(\pulsar, [
-	\wavebuf, ~pulsarbuf,
-	\envbuf, ~envbuf,
-	\fund, 20,    // Fundamental: 20 Hz
-	\form, 100    // Formant: 100 Hz
-]);
-
-)
-
-// Example 2: Envelope-Controlled Pulsar
-// Use envelopes to create evolving timbres
-
-(
-
-Pmono(\pulsar,
-	\wavebuf, ~pulsarbuf,
-	\envbuf, ~envbuf,
-	\fund, Env([100, 50, 10, 5], [2, 3, 1]),
-	\form, Env([100, 1000, 10, 400], [2, 3, 1]),
-	\dur, 0.001,
-	\amp, 0.7
-).play;
+Pdef(\clicks, Pmono(\pulsar,
+	\wavebuf, Pseq(~clicks, inf),
+	\envbuf, ~hann,
+	\fund, Pseq([30, 30, 45, 20], inf),
+	\form, Pwhite(60, 250),
+	\dur, 0.25,
+	\amp, 1
+)).play;
 
 )
 
 
-// Example 3: Pattern-Based Pulsar Control
-// Use patterns for stochastic variation
-
-(
-
-Pmono(\pulsar,
-	\wavebuf, ~pulsarbuf,
-	\envbuf, ~envbuf,
-	\fund, Pbeta(10,2000),    // Beta fundamental
-	\form, Pbrown(100, 1000, 50),  // Brownian formant
-	\dur, 0.001,
-    \amp, 0.5
-).play;
-
-)
-
-
-// Example 4: Multi-Layered Pulsar Synthesis
-// Create rich textures with multiple pulsar trains
-
-(
-
-var numLayers = 10;
-var fundFrom = 50;
-var fundTo = 100;
-var formFrom = 100;
-var formTo = 1000;
-
-numLayers.do { |i|
-	Pmono(\pulsar,
-		\wavebuf, ~pulsarbuf,
-		\envbuf, ~envbuf,
-		\fund, fundFrom + (i * (fundTo - fundFrom) / numLayers),
-		\form, Env([formFrom, formTo, formFrom], [5, 5]),
-		\amp, 1.0 / numLayers,
-		\dur, 0.01
-	).play;
-};
-
-)
-
-
-// Example 5: Pulsar with Different Waveforms
-// Create pulsars from inharmonic and complex source waveforms
+// Example 2: A Different Table for Every Pulse
+// Twelve tables in turn: slow, a rhythm of timbres; fast, one long composite waveform
 
 (
 
 {
-	// Complex inharmonic pulsaret: odd harmonics with decaying amplitudes + some inharmonic partials
-	var harmonics = 20;
-	var amps = Array.fill(harmonics, { |i| if(i.even, { 0 }, { 1.0 / (i + 1).squared }) });
-	var phases = Array.fill(harmonics + 5, { 2pi.rand });
-
-	amps = amps ++ [0.2, 0.15, 0.1, 0.08, 0.05];
-
-	~complexPulsaret = Signal.sineFill(1024, amps, phases);
-	s.sync;
-	~complexPulsarBuf = Buffer.sendCollection(s, ~complexPulsaret, 1);
-
-	s.sync;
-
-	Pmono(\pulsar,
-		\wavebuf, ~complexPulsarBuf,
-		\envbuf, ~envbuf,
-		\fund, 20,
-		\form, Pwhite(10,100),
-		\dur, 0.05,
-		\amp, 1.0
-	).play;
-}.fork;
+	var trig = Impulse.ar(MouseX.kr(8, 200, 1));
+	var buf = ~tables[0].bufnum + Demand.ar(trig, 0, Dseq((0..11), inf));
+	var form = 300;
+	GrainBuf.ar(2, trig, form.reciprocal, buf, form * BufDur.kr(~tables[0]), 0, 4, 0, ~hann) * 0.4
+}.play
 
 )
 
 
-
-
-// Example 6: Pulsar + Binary Operations
-// Apply waveshaping to pulsar synthesis
+// Example 3: Formant Crossing the Fundamental
+// Below the fundamental the pulsarets overlap; above it they leave silence between them
 
 (
 
 {
-
-SynthDef(\pulsarFold, { |fund=10, form=100, amp=1.0, wavebuf, envbuf|
-	var trig = Impulse.ar(fund);
-	var grdur = form.reciprocal;
-	var rate = form * BufDur.kr(wavebuf);
-	var sig = GrainBuf.ar(2, trig, grdur, wavebuf, rate, 0, 4, 0, envbuf, mul: amp);
-
-	sig = sig.fold2(SinOsc.ar(fund*0.25) * 0.5);
-	Out.ar(0, HPF.ar(sig,40));
-}).add;
-
-s.sync;
-
-Pmono(\pulsarFold,
-	\wavebuf, ~pulsarbuf,
-	\envbuf, ~envbuf,
-	\fund, Pwhite(10,100),
-	\form, 400,
-	\dur, 0.1,
-	\amp, 0.7
-).play;
-
-Pmono(\pulsarFold,
-	\wavebuf, ~pulsarbuf,
-	\envbuf, ~envbuf,
-	\fund, Pwhite(100,300),
-	\form, 2000,
-	\dur, 0.02,
-	\amp, 0.1
-).play;
-
-}.fork
+	var fund = 80;
+	var form = fund * LFTri.kr(0.05, 3).exprange(0.25, 8);
+	var sig = GrainBuf.ar(2, Impulse.ar(fund), form.reciprocal, ~pulsarbuf, form * BufDur.kr(~pulsarbuf), 0, 4, 0, ~envbuf, 512);
+	LeakDC.ar(sig) * (form / fund).min(1) * 0.4
+}.play
 
 )
 
 
-// Example 7: Stochastic Pulsar Control
-// Use DemandEnvGen to control pulsar parameters
+// Example 4: Trains in Ratio
+// Four trains at 3:4:5:7 of one base rate; the mouse moves them from polyrhythm into a chord
 
 (
 
 {
-
-SynthDef(\pulsarDemand, { |wavebuf, envbuf, amp=0.5|
-	var fundLevels = Dbrown(20, 200, 10, inf);
-	var fundDurs = Dwhite(10, 100, inf) * SampleDur.ir;
-	var fund = DemandEnvGen.kr(fundLevels, fundDurs);
-
-	var formLevels = Dbrown(100, 2000, 100, inf);
-	var formDurs = Dwhite(20, 200, inf) * SampleDur.ir;
-	var form = DemandEnvGen.kr(formLevels, formDurs);
-
-	var trig = Impulse.ar(fund);
-	var grdur = form.reciprocal;
-	var rate = form * BufDur.kr(wavebuf);
-
-	Out.ar(0, GrainBuf.ar(2, trig, grdur, wavebuf, rate, 0, 4, 0, envbuf, mul: amp));
-}).add;
-
-s.sync;
-
-Synth(\pulsarDemand, [
-	\wavebuf, ~pulsarbuf,
-	\envbuf, ~envbuf,
-	\amp, 0.5
-]);
-
-}.fork
+	var base = MouseX.kr(1, 60, 1);
+	Splay.ar([3, 4, 5, 7].collect { |r, i|
+		var form = [400, 650, 900, 1500][i];
+		GrainBuf.ar(1, Impulse.ar(base * r), form.reciprocal, ~pulsarbuf, form * BufDur.kr(~pulsarbuf), 0, 4, 0, ~envbuf)
+	}) * 0.4
+}.play
 
 )
 
 
-
-////////////////////////////////////////////////////////////////
-//
-//   ADVANCED PULSAR SYNTHESIS - Nu_PG System
-//
-//   Extended pulsar synthesis with:
-//   - FM modulation
-//   - Flux/randomization (noise, Gendy)
-//   - Masking (probability, burst/rest, sieve patterns, spatial)
-//
-////////////////////////////////////////////////////////////////
-
-
-// Setup: Advanced Pulsar Buffers and SynthDef
+// Example 5: Sieve Masks
+// Two masks over one count: multiples of 3 on the left, multiples of 5 or 8 on the right
 
 (
 
 {
-	// Allocate buffers
-	~advPulsaretBuf = Buffer.alloc(s, 2048, 1);
-	~advEnvelopeBuf = Buffer.alloc(s, 2048, 1);
+	var trig = Impulse.ar(MouseX.kr(4, 120, 1));
+	var left = (0..119).collect { |i| (i % 3 == 0).binaryValue };
+	var right = (0..119).collect { |i| ((i % 5 == 0) or: (i % 8 == 0)).binaryValue };
+	var l = GrainBuf.ar(1, trig * Demand.ar(trig, 0, Dseq(left, inf)), 1/500, ~pulsarbuf, 500 * BufDur.kr(~pulsarbuf), 0, 4, 0, ~envbuf);
+	var r = GrainBuf.ar(1, trig * Demand.ar(trig, 0, Dseq(right, inf)), 1/1200, ~pulsarbuf, 1200 * BufDur.kr(~pulsarbuf), 0, 4, 0, ~envbuf);
+	[l, r] * 0.5
+}.play
+
+)
+
+
+// Example 6: Masks Drawn by a Pattern
+// Every pulse is one event; a new random mask of 16 is drawn and repeated four times
+
+(
+
+Pdef(\mask, Pbind(
+	\instrument, \pulse,
+	\wavebuf, ~pulsarbuf,
+	\envbuf, ~envbuf,
+	\dur, 1/24,
+	\form, Pseg([200, 2000, 200], [8, 8], \exp, inf),
+	\amp, Pn(Plazy { Pseq({ [0.4, Rest()].wchoose([0.6, 0.4]) } ! 16, 4) }),
+	\pan, Pwhite(-0.8, 0.8)
+)).play;
+
+)
+
+
+// Setup: a mask buffer and a masked pulsar synth
+
+(
+
+{
+	~mask = Buffer.sendCollection(s, [1, 0, 0, 1, 0, 1, 1, 0, 1, 0, 0, 0, 1, 0, 1, 0], 1);
 
 	s.sync;
 
-	// Default waveforms
-	~advPulsaretBuf.sine1([1.0], asWavetable: false);
-	~advEnvelopeBuf.sine1([1.0], asWavetable: false);
-
-	s.sync;
-
-	// Advanced Pulsar SynthDef
-	SynthDef(\pulsarAdv, {
-		arg
-		// Buffers
-		pulBuf, envBuf,
-
-		// Frequencies
-		trigFreq = 50.0,      // Fundamental (train rate)
-		grainFreq = 1.0,      // Formant ratio
-
-		// FM modulation
-		fmRatio = 1.0,
-		fmAmt = 0.0,
-
-		// Flux/randomization
-		fluxAmt = 0.0,        // Amount of randomness
-		fluxRate = 40.0,      // Speed of random changes
-
-		// Masking
-		probability = 1.0,    // Probability of each pulse
-		burst = 5,            // Pulses in burst
-		rest = 0,             // Pulses to rest
-
-		// Spatial
-		pan = 0,
-		chanMask = 0,         // Alternate channels
-		centerMask = 1,
-
-		// Amplitude
-		amp = 0.5;
-
-		var trig, grain, rate, grainDur, sig;
-		var channelMask;
-
-		// Calculate formant frequency
-		grain = trigFreq * grainFreq;
-
-		// Add flux (randomization) to formant
-		grain = grain * LFDNoise3.ar(fluxRate, fluxAmt, 1).lag(0.5);
-
-		// Calculate grain duration
-		grainDur = grain.reciprocal;
-
-		// Generate trigger with flux
-		trig = Impulse.ar(
-			trigFreq * LFDNoise3.kr(fluxRate, fluxAmt * 0.5, 1).lag(0.5)
-		);
-
-		// Probability masking
-		trig = trig * CoinGate.ar(probability, trig);
-
-		// Burst/rest masking
-		trig = trig * Demand.ar(trig, 1, Dseq([Dser([1], burst), Dser([0], rest)], inf));
-
-		// Calculate playback rate with FM
-		rate = grain * (2048 / SampleRate.ir);
-		rate = rate * (1 + (SinOsc.ar(grain * fmRatio) * fmAmt * 0.1));
-
-		// Channel masking for spatial movement
-		channelMask = Demand.ar(trig, 0, Dseq([
-			Dser([-1], chanMask),
-			Dser([1], chanMask),
-			Dser([0], centerMask)
-		], inf)).lag(0.01);
-
-		pan = (pan + channelMask).clip(-1, 1);
-
-		// Generate pulsar
-		sig = GrainBuf.ar(
-			numChannels: 2,
-			trigger: trig,
-			dur: grainDur,
-			sndbuf: pulBuf,
-			rate: rate,
-			pos: 0,
-			interp: 4,
-			pan: pan,
-			envbufnum: envBuf,
-			maxGrains: 512,
-			mul: amp
-		);
-
-		Out.ar(0, LeakDC.ar(sig));
+	SynthDef(\pulsarMask, { |fund=40, form=400, fm=0, spread=0.5, amp=0.4, wavebuf, envbuf, maskbuf|
+		var trig = Impulse.ar(fund);
+		var gate = trig * Demand.ar(trig, 0, Dbufrd(maskbuf, Dseries(0, 1, inf)));
+		var rate = form * (1 + (SinOsc.ar(form * 0.5) * fm)) * BufDur.kr(wavebuf);
+		var pan = Demand.ar(trig, 0, Dwhite(spread.neg, spread));
+		var sig = GrainBuf.ar(2, gate, form.reciprocal, wavebuf, rate, 0, 4, pan, envbuf, 512);
+		Out.ar(0, LeakDC.ar(sig) * amp);
 	}).add;
 
-	"Advanced pulsar synthesis ready!".postln;
+	"Masked pulsars ready!".postln;
 }.fork;
 
 )
 
 
-// Example 8: Basic Advanced Pulsar
-// Start simple with the new synth
+
+// Example 7: Gendy as Flux
+// Two Gendy oscillators at control rate move the fundamental and the formant
 
 (
 
-~advPulsar = Synth(\pulsarAdv, [
-	\pulBuf, ~advPulsaretBuf,
-	\envBuf, ~advEnvelopeBuf,
-	\trigFreq, 100,
-	\grainFreq, 2.0,
-	\amp, 0.3
-]);
+{
+	var fund = Gendy1.kr(1, 1, 1, 1, 0.5, 4).exprange(8, 120);
+	var form = Gendy1.kr(2, 3, 1, 1, 0.2, 2).exprange(150, 3000);
+	var trig = Impulse.ar(fund);
+	var gate = trig * Demand.ar(trig, 0, Dbufrd(~mask, Dseries(0, 1, inf)));
+	var sig = GrainBuf.ar(2, gate, form.reciprocal, ~tables[7], form * BufDur.kr(~tables[7]), 0, 4, Gendy1.kr(1, 1, 1, 1, 0.1, 1), ~hann, 512);
+	LeakDC.ar(sig) * 0.5
+}.play
 
 )
 
-// Stop it
-~advPulsar.free;
 
-
-// Example 9: FM Modulation
-// Add frequency modulation to the formant
+// Example 8: Phasing Trains
+// Two trains a fraction apart, one per side, with complementary masks
 
 (
 
-~advPulsar = Synth(\pulsarAdv, [
-	\pulBuf, ~advPulsaretBuf,
-	\envBuf, ~advEnvelopeBuf,
-	\trigFreq, 80,
-	\grainFreq, 2.0,
-	\fmRatio, 2.0,     // FM at 2x the formant frequency
-	\fmAmt, 0.5,       // FM depth
-	\amp, 0.3
-]);
+{
+	var trigs = Impulse.ar([20, 20.13]);
+	var masks = [Dseq([1, 1, 0, 1, 0], inf), Dseq([0, 0, 1, 0, 1], inf)];
+	var gates = trigs * [Demand.ar(trigs[0], 0, masks[0]), Demand.ar(trigs[1], 0, masks[1])];
+	var forms = [700, 1100];
+	gates.collect { |g, i|
+		GrainBuf.ar(1, g, forms[i].reciprocal, ~tables[i * 6], forms[i] * BufDur.kr(~tables[i * 6]), 0, 4, 0, ~envbuf)
+	} * 0.5
+}.play
 
 )
 
-~advPulsar.free;
-
-
-// Example 10: Flux/Randomization
-// Add controlled randomness to make it less static
-
-(
-
-~advPulsar = Synth(\pulsarAdv, [
-	\pulBuf, ~advPulsaretBuf,
-	\envBuf, ~advEnvelopeBuf,
-	\trigFreq, 60,
-	\grainFreq, 2.5,
-	\fluxAmt, 0.2,     // 20% randomization
-	\fluxRate, 20,     // Rate of random changes
-	\amp, 0.3
-]);
-
-)
-
-~advPulsar.free;
-
-
-// Example 11: Probability Masking
-// Randomly drop some pulses
-
-(
-
-~advPulsar = Synth(\pulsarAdv, [
-	\pulBuf, ~advPulsaretBuf,
-	\envBuf, ~advEnvelopeBuf,
-	\trigFreq, 100,
-	\grainFreq, 3.0,
-	\probability, 0.7,  // Only 70% of pulses sound
-	\amp, 0.3
-]);
-
-)
-
-~advPulsar.free;
-
-
-// Example 12: Burst and Rest Patterns
-// Create rhythmic patterns with burst/rest
-
-(
-
-~advPulsar = Synth(\pulsarAdv, [
-	\pulBuf, ~advPulsaretBuf,
-	\envBuf, ~advEnvelopeBuf,
-	\trigFreq, 100,
-	\grainFreq, 2.0,
-	\burst, 5,         // 5 pulses on
-	\rest, 3,          // 3 pulses off
-	\amp, 0.3
-]);
-
-)
-
-~advPulsar.free;
-
-
-// Example 13: Spatial Movement
-// Alternate pulses between left and right
-
-(
-
-~advPulsar = Synth(\pulsarAdv, [
-	\pulBuf, ~advPulsaretBuf,
-	\envBuf, ~advEnvelopeBuf,
-	\trigFreq, 80,
-	\grainFreq, 2.0,
-	\chanMask, 2,      // 2 pulses left, 2 right
-	\centerMask, 1,    // 1 pulse center
-	\amp, 0.3
-]);
-
-)
-
-~advPulsar.free;
-
-
-// Example 14: Combining All Parameters
-// Complex evolving pulsar texture
-
-(
-
-~advPulsar = Synth(\pulsarAdv, [
-	\pulBuf, ~advPulsaretBuf,
-	\envBuf, ~advEnvelopeBuf,
-	\trigFreq, 120,
-	\grainFreq, 3.0,
-	\fmRatio, 1.5,
-	\fmAmt, 0.3,
-	\fluxAmt, 0.15,
-	\fluxRate, 30,
-	\probability, 0.8,
-	\burst, 7,
-	\rest, 2,
-	\chanMask, 1,
-	\centerMask, 2,
-	\amp, 0.3
-]);
-
-)
-
-~advPulsar.free;
-
-
-// Example 15: Dynamic Parameter Control
-// Change parameters over time
-
-(
-
-~advPulsar = Synth(\pulsarAdv, [
-	\pulBuf, ~advPulsaretBuf,
-	\envBuf, ~advEnvelopeBuf,
-	\trigFreq, 50,
-	\grainFreq, 1.0,
-	\amp, 0.3
-]);
-
-// Gradually increase formant ratio
-Routine({
-	30.do { |i|
-		~advPulsar.set(\grainFreq, 1.0 + (i * 0.2));
-		0.2.wait;
-	};
-}).play;
-
-)
-
-~advPulsar.free;
